@@ -1,9 +1,43 @@
 """Mô-đun [6] — Vòng suy luận 1 bước gọi LLM thật có đo lường (`harness/agent/agent_loop.py`)."""
 from __future__ import annotations
 
+import re
 from typing import Any, Callable, Mapping
 
 from harness.runtime.types import Snapshot, StepContext
+
+
+def _guard_shelf_repeat(
+    action: dict[str, Any],
+    snapshot: Snapshot,
+    user_text: str,
+) -> dict[str, Any] | None:
+    """Tránh gọi lặp `visual_triage_shelf` khi đã có `vision_shelf_result` (chống BudgetExceededError)."""
+    if str(action.get("type") or "") != "visual_triage_shelf":
+        return action
+    m = re.search(r"SLOT_(\d+)", user_text)
+    if not m:
+        return action
+    slot = m.group(1)
+    refs = snapshot.get("refs") or []
+    btn = next(
+        (
+            r for r in refs
+            if str(r.get("role") or "") == "button"
+            and re.search(rf"vị trí\s*{re.escape(slot)}\b", str(r.get("name") or ""), re.I)
+        ),
+        None,
+    )
+    if btn is not None:
+        return {
+            "type": "click_ref",
+            "ref": str(btn.get("ref") or ""),
+            "name": str(btn.get("name") or ""),
+            "role": "button",
+            "region": str(btn.get("region") or ""),
+            "reason": f"đã có vision_shelf_result SLOT_{slot}, bấm rút ấn bản",
+        }
+    return None
 
 
 def run_agent_step(
@@ -39,46 +73,55 @@ def run_agent_step(
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
     send_img = bool(route.get("send_image", False) and not route.get("use_visual_decision", False))
-    resp = llm_tools["call_chat"](
-        system_prompt=sys_p,
-        user_text=user_text,
-        model=str(route.get("model") or ""),
-        reasoning_effort=str(route.get("reasoning_effort") or "default"),
-        max_output_tokens=route.get("max_output_tokens"),
-        temperature=route.get("temperature"),
-        send_image=send_img,
-    )
-    parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
-    if isinstance(parsed, Mapping):
-        action = dict(parsed)
-        if str(action.get("type") or "") in {
-            "click_ref", "fill_ref", "select_ref", "check_ref", "navigate",
-            "visual_triage_shelf", "set_lock_wheels", "request_handoff",
-            "handoff", "wait", "done",
-        }:
-            return action
+    valid_types = {
+        "click_ref", "fill_ref", "select_ref", "check_ref", "navigate",
+        "visual_triage_shelf", "set_lock_wheels", "request_handoff",
+        "handoff", "wait", "done",
+    }
 
-    repair_resp = llm_tools["call_chat"](
-        system_prompt=sys_p,
-        user_text=(
-            user_text
-            + "\n\nMẪU TRẢ LỜI LẦN SỬA: Trả đúng một JSON object hợp lệ với một type"
-            + " trong 10 mẫu click_ref/fill_ref/select_ref/check_ref/navigate/"
-            + "visual_triage_shelf/set_lock_wheels/request_handoff/wait/done."
-        ),
-        model=str(route.get("model") or ""),
-        reasoning_effort=str(route.get("reasoning_effort") or "default"),
-        max_output_tokens=route.get("max_output_tokens"),
-        temperature=0,
-        send_image=send_img,
-    )
-    repaired = repair_resp.get("parsed") if isinstance(repair_resp, Mapping) else None
-    if isinstance(repaired, Mapping):
-        action = dict(repaired)
-        if str(action.get("type") or "") in {
-            "click_ref", "fill_ref", "select_ref", "check_ref", "navigate",
-            "visual_triage_shelf", "set_lock_wheels", "request_handoff",
-            "handoff", "wait", "done",
-        }:
-            return action
+    try:
+        resp = llm_tools["call_chat"](
+            system_prompt=sys_p,
+            user_text=user_text,
+            model=str(route.get("model") or ""),
+            reasoning_effort=str(route.get("reasoning_effort") or "default"),
+            max_output_tokens=route.get("max_output_tokens"),
+            temperature=route.get("temperature"),
+            send_image=send_img,
+        )
+        parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
+        if isinstance(parsed, Mapping):
+            action = dict(parsed)
+            if str(action.get("type") or "") in valid_types:
+                guarded = _guard_shelf_repeat(action, snapshot, user_text)
+                if guarded is not None:
+                    return guarded
+    except Exception as exc:  # noqa: BLE001
+        if type(exc).__name__ not in ("LLMContentError", "JSONDecodeError", "ValueError", "TypeError"):
+            raise
+
+    try:
+        repair_resp = llm_tools["call_chat"](
+            system_prompt=sys_p,
+            user_text=(
+                user_text
+                + "\n\nMẪU TRẢ LỜI LẦN SỬA: Trả đúng một JSON object hợp lệ với một type"
+                + " trong 10 mẫu click_ref/fill_ref/select_ref/check_ref/navigate/"
+                + "visual_triage_shelf/set_lock_wheels/request_handoff/wait/done."
+            ),
+            model=str(route.get("model") or ""),
+            reasoning_effort="none",
+            max_output_tokens=None,
+            temperature=0,
+            send_image=send_img,
+        )
+        repaired = repair_resp.get("parsed") if isinstance(repair_resp, Mapping) else None
+        if isinstance(repaired, Mapping):
+            action = dict(repaired)
+            if str(action.get("type") or "") in valid_types:
+                return _guard_shelf_repeat(action, snapshot, user_text) or action
+    except Exception as exc:  # noqa: BLE001
+        if type(exc).__name__ not in ("LLMContentError", "JSONDecodeError", "ValueError", "TypeError"):
+            raise
+        return None
     return None

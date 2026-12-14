@@ -30,28 +30,64 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     """
     refs = snapshot.get("refs") or []
     img_refs = [r for r in refs if r.get("role") == "img"]
-    has_alert = bool(snapshot.get("alerts"))
-    has_otp_input = any(r.get("autocomplete") == "one-time-code" for r in refs)
+    has_alert = bool(snapshot.get("alerts")) or any(bool(r.get("aria_invalid")) for r in refs)
+    has_otp_input = any(str(r.get("autocomplete") or "").lower() == "one-time-code" for r in refs)
     failures = int(ctx.get("consecutive_failures") or 0)
     upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
 
     has_shelf = len(img_refs) >= 4
-    names = " ".join(str(r.get("name") or "") for r in refs).lower()
-    regions = " ".join(str(r.get("region") or "") for r in refs).lower()
-    all_text = f"{names} {regions}".replace("khoá", "khóa")
+    combobox_count = sum(1 for r in refs if r.get("role") == "combobox")
+    textbox_count = sum(1 for r in refs if r.get("role") == "textbox")
+    has_password = any(r.get("input_type") == "password" for r in refs)
 
-    # Thứ tự ưu tiên: dấu hiệu đặc thù nhất trước. Tránh từ chung như "ấn bản"
-    # (xuất hiện cả ở Hồ sơ ấn bản / Mã tem ấn bản của phòng khác).
+    # Loại bỏ tên cánh cửa khóa chuyển sang phòng kế tiếp (vd. "Cửa ... sang Buồng Khí Áp (đang khoá)")
+    # để không nhận diện nhầm SOP của phòng sau.
+    room_refs = []
+    for r in refs:
+        rn = str(r.get("name") or "").lower().replace("khoá", "khóa")
+        if ("cửa" in rn or "sang " in rn) and "đang khóa" in rn:
+            continue
+        room_refs.append(r)
+
+    names = " ".join(str(r.get("name") or "") for r in room_refs).lower()
+    regions = " ".join(str(r.get("region") or "") for r in room_refs).lower()
+    all_text = f"{names} {regions}".replace("khoá", "khóa")
+    body_text = str(snapshot.get("text") or "").lower().replace("khoá", "khóa")
+
+    # Phát hiện lặp hành động trong phòng hiện tại từ tried_actions_log (không dùng step_index).
+    mem = ctx.get("memory") or {}
+    prog = mem.get("progress_log") if isinstance(mem, dict) else None
+    tried = prog.get("tried_actions_log") if isinstance(prog, dict) else []
+    recent_targets = [
+        f"{x.get('type')}:{x.get('name')}"
+        for x in (tried[-6:] if isinstance(tried, list) else [])
+        if isinstance(x, dict) and x.get("name")
+    ]
+    is_looping = len(recent_targets) >= 4 and len(set(recent_targets)) <= 2
+
+    # Thứ tự ưu tiên: kết hợp tín hiệu WAI-ARIA + từ khóa đặc thù (không phụ thuộc screen_index).
     is_cashier = has_otp_input or any(
-        x in all_text for x in ("thu ngân", "khay ví", "sổ giao dịch", "đặt cọc", "thanh toán cọc")
+        x in all_text for x in ("thu ngân", "khay ví", "sổ giao dịch", "đặt cọc", "thanh toán", "biên lai", "tài khoản nhận")
     )
-    is_climate = any(x in all_text for x in ("khí áp", "quy chế", "tủ kính", "bao gói"))
+    is_climate = any(
+        x in all_text for x in ("khí áp", "quy chế", "tủ kính", "bao gói", "bảo quản", "niêm phong", "ngăn tủ")
+    ) or (combobox_count >= 2 and not is_cashier)
     is_catalog = has_shelf or any(
-        x in all_text for x in ("khóa đồng", "ngăn thẻ", "bánh số", "giá trưng bày", "đèn bàn", "tờ dặn")
+        x in all_text for x in ("khóa đồng", "ngăn thẻ", "bánh số", "giá trưng bày", "đèn bàn", "tờ dặn", "ổ khóa", "mã tem")
     )
-    is_lobby = any(x in all_text for x in ("trạm kiểm thẻ", "tiền sảnh")) or any(
-        r.get("input_type") == "password" for r in refs
+    is_lobby = has_password or any(
+        x in all_text for x in ("trạm kiểm thẻ", "tiền sảnh", "mã thành viên", "phiếu hẹn")
     )
+
+    # Fallback nhẹ theo nội dung trang nếu tên nút/vùng ở đề ẩn bị đổi hoàn toàn.
+    if not (is_cashier or is_climate or is_catalog or is_lobby):
+        if any(x in body_text for x in ("khay ví", "sổ giao dịch", "mức cọc", "thanh toán cọc")):
+            is_cashier = True
+        elif any(x in body_text for x in ("quy chế bảo quản", "tủ kính", "trạm điều khiển")):
+            is_climate = True
+        elif any(x in body_text for x in ("ngăn kệ số", "ổ khóa", "tờ dặn", "giá trưng bày")):
+            is_catalog = True
+
     context_id = None
     if is_cashier:
         context_id = "thu_ngan"
@@ -62,23 +98,42 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     elif is_lobby:
         context_id = "tien_sanh"
 
-    # Bậc model theo rủi ro: rẻ nhất cho bước thường; bậc 3 cho cảnh báo / OTP / lỗi lặp;
-    # bậc 4 chỉ khi đã thất bại liên tiếp nhiều lần.
+    # Phân tầng model theo rủi ro & chi phí:
+    # - Bước đơn giản (tiền sảnh / kệ ảnh đã có gemini-decision-1): model rẻ nhất + reasoning="none".
+    # - Phòng mục lục: gemini-2.5-flash-lite + reasoning="low" để đọc manh mối & ổ khóa chính xác.
+    # - Phòng khí áp / thu ngân: dùng gemini-3.1-flash-lite (reasoning="low") để đối chiếu quy chế/biểu mẫu chắc chắn.
+    # - Cảnh báo lỗi, OTP, lặp hành động, hoặc thất bại >= 2 lần: nâng lên gemini-3.5-flash-lite.
+    # - Thất bại liên tiếp >= 4 lần: nâng bậc gemini-3.8-flash; >= 6 lần: gemini-4-hydrogen.
+    has_interactive_form = (combobox_count + textbox_count) >= 2
     model = cheapest_chat_model()
-    reasoning = "low"
-    if is_cashier or is_climate:
+    reasoning = "none"
+    max_tokens = None
+
+    if is_catalog:
+        reasoning = "low"
+        if "bánh số" in all_text or "mở chốt khóa" in all_text:
+            model = "gemini-3.1-flash-lite"
+
+    if is_climate or (is_cashier and has_interactive_form and not has_shelf):
         model = "gemini-3.1-flash-lite"
-    if has_alert or has_otp_input or failures >= 2 or upgrade_requested:
+        reasoning = "low"
+
+    if has_alert or has_otp_input or is_looping or failures >= 2 or upgrade_requested:
         model = "gemini-3.5-flash-lite"
-        reasoning = "medium" if (failures >= 2 or has_otp_input or upgrade_requested) else "low"
+        reasoning = "medium" if (failures >= 2 or is_looping or has_otp_input or upgrade_requested) else "low"
+
     if failures >= 4:
         model = "gemini-3.8-flash"
         reasoning = "medium"
 
+    if failures >= 6:
+        model = "gemini-4-hydrogen"
+        reasoning = "high"
+
     return {
         "model": model,
         "reasoning_effort": reasoning,
-        "max_output_tokens": None,
+        "max_output_tokens": max_tokens,
         "temperature": None,
         "send_image": has_shelf,
         "use_visual_decision": has_shelf,

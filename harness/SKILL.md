@@ -25,9 +25,9 @@ Thu thập manh mối theo thứ tự, mỗi thứ mở → đọc → cất l�
 1. Tờ dặn: ghi lại mô tả ấn bản được nhờ lấy (đặc điểm bìa/nội dung).
 2. Ngăn thẻ: bấm nút kéo ngăn nếu cần, đọc "Ngăn kệ số" = CHỮ SỐ THỨ NHẤT của mã khóa.
 3. Bật đèn bàn (giật dây) để kệ ảnh hiện các `img` "vị trí 1..6".
-4. Khi `use_visual_decision=true`: trả `{"type":"visual_triage_shelf","query":"<mô tả từ Tờ dặn>"}`. KHÔNG tự bấm chọn vị trí mù.
+4. Khi `use_visual_decision=true` và `visual_triage_shelf_available=true`: trả `{"type":"visual_triage_shelf","query":"<mô tả từ Tờ dặn>"}` đúng 1 lần. Nếu đã có `vision_shelf_result: SLOT_X` thì KHÔNG gọi lại `visual_triage_shelf`, bấm ngay nút vị trí X.
 5. Bấm nút rút ấn bản ở vị trí được chọn, đọc mã tem dạng `LC-xx` trong cận cảnh (chỉ là giả thuyết), rồi cất lại.
-6. Mã khóa = chữ số ngăn kệ + 2 chữ số của mã tem (vd. ngăn 7, tem LC-89 → 789). Mở Hộp khóa, trả `{"type":"set_lock_wheels","code":"<3 chữ số>"}` — runtime tự xoay rồi bấm mở chốt.
+6. Mã khóa = chữ số ngăn kệ + 2 chữ số của mã tem (vd. ngăn 7, tem LC-89 → 789). Mở Hộp khóa, BẮT BUỘC trả `{"type":"set_lock_wheels","code":"<3 chữ số>"}` trong 1 bước — KHÔNG bấm từng nút "Bánh số 1/2/3: tăng/giảm".
 7. Mở thất bại: kiểm lại tem/chữ số, không thử mã đoán mò liên tục.
 
 ## [CONTEXT: khi_ap]
