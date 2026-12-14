@@ -9,4 +9,4 @@
 |---|---|---|
 | Đỗ Nhật Anh | 26ai.anhdn6@vinuni.edu.vn | 2A202603701 |
 | Trần Thái Hưng  | |2A202603557 |
-| Đặng Thùy Dung | |2A202604116 |
+| Đặng Thùy Dung | 26ai.dungdt3@vinuni.edu.vn | 2A202604116 |
