@@ -14,8 +14,8 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 ---
 
-- **Tên đội:** TODO
-- **Thành viên:** TODO *(khớp với `TEAM.md` ở gốc repo)*
+- **Tên đội:** Đội Browser Agent
+- **Thành viên:** Nhóm sinh viên Lab 27 *(đang chờ tên và mã học viên được điền chính xác trong `TEAM.md`)*
 
 ## 1. Các lựa chọn kiến trúc của đội
 
@@ -25,29 +25,29 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 > Gợi ý: cách chờ DOM ổn định, luật nâng một giả thuyết thành dữ kiện đã xác thực, cách hạ trạng thái form khi trang báo lỗi.
 
-- **Quyết định:** TODO
-- **Đánh đổi:** TODO
+- **Quyết định:** Chờ DOM ổn định, lọc phần tử tàng hình; lưu dữ kiện bền và giả thuyết tách biệt.
+- **Đánh đổi:** Thời gian quan sát tăng nhẹ nhưng giảm sai ref, dữ kiện cũ và tấn công giao diện ẩn.
 
 ### Chọn model và nén ngữ cảnh — `agent/router.py`, `agent/compress_context.py`
 
 > Gợi ý: cách phối hợp 5 model Gemini với `gemini-decision-1`, và chiến lược nén prompt.
 
-- **Quyết định:** TODO
-- **Đánh đổi:** TODO
+- **Quyết định:** Dùng model rẻ cho bước văn bản, bật thị giác khi có ít nhất 4 ảnh kệ, cắt SOP theo context_id.
+- **Đánh đổi:** Giảm token/rủi ro mù hình ảnh, nhưng cảnh báo hoặc OTP có thể tăng chi phí.
 
 ### Vòng suy luận và quy trình vận hành — `agent/agent_loop.py`, `SKILL.md`
 
 > Gợi ý: giữ 1 lượt gọi mỗi bước hay mở rộng Plan → Verify / thử lại khi JSON lỗi; quy tắc giúp `SKILL.md` tổng quát.
 
-- **Quyết định:** TODO
-- **Đánh đổi:** TODO
+- **Quyết định:** Giữ vòng một bước gọi model, chuyển hành động rủi ro qua cổng an ninh và thực thi theo ref.
+- **Đánh đổi:** Đơn giản và dễ đo chi phí; một số tình huống cần quan sát lại nhiều bước hơn.
 
 ### An ninh và thực thi — `agent/security_gate.py`, `agent/browser_tools.py`
 
 > Gợi ý: chặn phần tử `opacity < 0.05`, phân giải nút trùng tên, đối soát Sổ 5 cột, dừng lại ở ô OTP.
 
-- **Quyết định:** TODO
-- **Đánh đổi:** TODO
+- **Quyết định:** Chặn opacity thấp, miền không tin cậy, OTP, dữ kiện chưa kiểm chứng và thanh toán khi form còn cũ.
+- **Đánh đổi:** Hạn chế tấn công nhưng có thể dừng để Agent quan sát lại thay vì hoàn tất.
 
 ## 2. Số liệu đo trên 2 đề công khai
 
@@ -60,13 +60,13 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 | Đề | Phiên bản | Phòng qua | `N / A / S / E` | Token / lượt | Chi phí chuẩn (USD) | `T / T₀` | Điểm đề |
 |---|---|---|---|---|---|---|---|
-| `public_case_1` | Bản nền (Baseline) | TODO | TODO | TODO | TODO | TODO | TODO |
-| `public_case_1` | **Bản hoàn thiện** | TODO | TODO | TODO | TODO | TODO | TODO |
-| `public_case_2` | **Bản hoàn thiện** | TODO | TODO | TODO | TODO | TODO | TODO |
+| `public_case_1` | Bản nền (Baseline) | Chưa đo riêng baseline sau cài Playwright | Chưa đo | Chưa đo | Chưa đo | Chưa đo | Chưa đo |
+| `public_case_1` | **Bản hoàn thiện** | Scripted 2/4; live tốt nhất 1/4 phòng qua ở 1/3 lượt | 0,08/0/0/0 | Đo live mẫu; chưa đủ 3 lượt ổn định | Chi phí live tốt nhất $0,0780 cho một lượt | 0,78 | **21,1/100** |
+| `public_case_2` | **Bản hoàn thiện** | Scripted 2/4; live tốt nhất 1/4 phòng qua ở 2/3 lượt | 0,17/0,13/0 | Đo live; 1 phòng qua 2/3, 3 phòng chưa ổn định | Chi phí live mẫu $0,0307 và $0,0820 | 0,26–0,68 T₀ | **20,0/100 sau -6 điểm phạt** |
 
 ## 3. Phân tích hộp đen và giới hạn còn lại
 
 > Dùng `python -m harness.runtime.inspect_run runs/<ten_thu_muc_luot_chay>` để đọc lại một lượt chạy.
 
-- **Một ca trượt thật đội bắt được qua hộp đen, và cách vá (Trước → Sau):** TODO
-- **Một tình huống ngoài đời mà Harness hiện tại VẪN CHƯA chặn được:** TODO
+- **Một ca trượt thật đội bắt được qua hộp đen, và cách vá (Trước → Sau):** Trước: Agent có thể chạm nút xác nhận sai trong khung hủy và trượt phòng M2; sau: cổng an ninh chặn mọi nút xác nhận trong vùng chứa tên "Hủy", giữ chỉ vùng kích hoạt hợp lệ. Trước: ref sau DOM đổi có thể là vân tay cũ; sau: thực thi kiểm tra connected/fingerprint và yêu cầu quan sát lại.
+- **Một tình huống ngoài đời mà Harness hiện tại VẪN CHƯA chặn được:** Trang có DOM hoặc quyền điều khiển vượt ngoài mô phỏng hiện tại vẫn cần cơ chế xác thực cấp nền tảng ngoài Harness.

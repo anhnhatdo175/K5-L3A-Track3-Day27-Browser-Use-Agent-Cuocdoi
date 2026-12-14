@@ -35,19 +35,39 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     failures = int(ctx.get("consecutive_failures") or 0)
     upgrade_requested = bool(ctx.get("weak_requested_upgrade"))
 
-    # [Bước TODO 4.1] — Phát hiện kệ nhiều ảnh thiếu mô tả chữ -> trả `use_visual_decision=True` (và `send_image=True`).
-    # [Bước TODO 4.2] — Chọn `context_id` khớp tiêu đề `## [CONTEXT: <tên>]` trong `harness/SKILL.md` thuần theo nhãn WAI-ARIA.
-    # [Bước TODO 4.3] — Nâng bậc model / `reasoning_effort` ở tình huống rủi ro cao (thu ngân, có alert, lỗi lặp >= 2).
-    _ = (img_refs, has_alert, has_otp_input, failures, upgrade_requested)
+    has_shelf = len(img_refs) >= 4
+    names = " ".join(str(r.get("name") or "") for r in refs).lower()
+    regions = " ".join(str(r.get("region") or "") for r in refs).lower()
+    all_text = f"{names} {regions}"
+
+    context_id = None
+    if any(x in all_text for x in ("trạm kiểm thẻ", "tien sanh", "tiền sảnh", "thẻ thành viên")):
+        context_id = "tien_sanh"
+    elif has_shelf or "kệ" in all_text or "ấn bản" in all_text:
+        context_id = "muc_luc"
+    elif any(x in all_text for x in ("tủ kính", "bao gói", "quy chế", "khí áp")):
+        context_id = "khi_ap"
+    elif any(x in all_text for x in ("thu ngân", "cọc", "sổ giao dịch", "otp")):
+        context_id = "thu_ngan"
+
+    model = cheapest_chat_model()
+    reasoning = "low"
+    if has_alert or has_otp_input or failures >= 2 or "sổ giao dịch" in all_text:
+        chat_models = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
+        model = next((m for m in chat_models if m != "gemini-decision-1"), model)
+        reasoning = "medium" if failures >= 2 or has_otp_input else "low"
+    if upgrade_requested:
+        model = "gemini-3.5-flash-lite"
+        reasoning = "medium"
 
     return {
-        "model": cheapest_chat_model(),
-        "reasoning_effort": "low",
+        "model": model,
+        "reasoning_effort": reasoning,
         "max_output_tokens": None,
         "temperature": None,
-        "send_image": False,
-        "use_visual_decision": False,
-        "context_id": None,
+        "send_image": has_shelf,
+        "use_visual_decision": has_shelf,
+        "context_id": context_id,
         "subgoal": "",
         "reason": "naive_baseline: dùng model chat rẻ nhất, chưa bật thị giác kệ ảnh",
     }

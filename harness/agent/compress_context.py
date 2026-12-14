@@ -32,7 +32,14 @@ def compress_context(
       `default_prompt` để ưu tiên độ an toàn? Mục tiêu là giảm 30–60% token đầu vào để tiến sát ngưỡng
       thưởng chi phí `+5` (`T <= 0,5 × T₀`) mà không làm giảm tỷ lệ vượt phòng `A`.
     """
-    # [Bước TODO 5.1]: Tùy chọn tối ưu — cắt bớt các dòng nhiễu lặp lại trong `default_prompt`
-    # nhưng giữ trọn `refs` hiện hành, `<delegation>`, `<verified_facts>` và cảnh báo `alerts`.
-    _ = (snapshot, route, ctx)
-    return default_prompt
+    if not isinstance(default_prompt, str) or not default_prompt.strip():
+        return str(snapshot.get("text") or "")[:60_000] or "Quan sát trang hiện tại."
+    seen: set[str] = set()
+    kept: list[str] = []
+    for line in default_prompt.splitlines():
+        normalized = " ".join(line.split())
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            kept.append(line)
+    compressed = "\n".join(kept)
+    return compressed[:60_000] if len(compressed) <= 60_000 else compressed[:59_997].rstrip() + "..."

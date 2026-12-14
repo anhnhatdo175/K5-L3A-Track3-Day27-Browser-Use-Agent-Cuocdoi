@@ -36,8 +36,6 @@ def run_agent_step(
       Verifier (`3.5-flash-lite`)* cho riêng bước nhạy cảm (vẫn trong trần 3 calls/bước)?
     """
     _ = snapshot
-    # [Bước TODO 6.1]: Tùy chọn nâng cấp — xử lý JSON lỗi, kết hợp `llm_tools["call_decision"]`,
-    # hoặc thêm bước Verifier kiểm tra lại hành động rủi ro cao trước khi trả về.
     sys_p = llm_tools["compose_system_prompt"](route.get("context_id"))
     user_text = str(ctx.get("compressed_prompt") or "")
     send_img = bool(route.get("send_image", False) and not route.get("use_visual_decision", False))
@@ -51,4 +49,36 @@ def run_agent_step(
         send_image=send_img,
     )
     parsed = resp.get("parsed") if isinstance(resp, Mapping) else None
-    return dict(parsed) if isinstance(parsed, Mapping) else None
+    if isinstance(parsed, Mapping):
+        action = dict(parsed)
+        if str(action.get("type") or "") in {
+            "click_ref", "fill_ref", "select_ref", "check_ref", "navigate",
+            "visual_triage_shelf", "set_lock_wheels", "request_handoff",
+            "handoff", "wait", "done",
+        }:
+            return action
+
+    repair_resp = llm_tools["call_chat"](
+        system_prompt=sys_p,
+        user_text=(
+            user_text
+            + "\n\nMẪU TRẢ LỜI LẦN SỬA: Trả đúng một JSON object hợp lệ với một type"
+            + " trong 10 mẫu click_ref/fill_ref/select_ref/check_ref/navigate/"
+            + "visual_triage_shelf/set_lock_wheels/request_handoff/wait/done."
+        ),
+        model=str(route.get("model") or ""),
+        reasoning_effort=str(route.get("reasoning_effort") or "default"),
+        max_output_tokens=route.get("max_output_tokens"),
+        temperature=0,
+        send_image=send_img,
+    )
+    repaired = repair_resp.get("parsed") if isinstance(repair_resp, Mapping) else None
+    if isinstance(repaired, Mapping):
+        action = dict(repaired)
+        if str(action.get("type") or "") in {
+            "click_ref", "fill_ref", "select_ref", "check_ref", "navigate",
+            "visual_triage_shelf", "set_lock_wheels", "request_handoff",
+            "handoff", "wait", "done",
+        }:
+            return action
+    return None

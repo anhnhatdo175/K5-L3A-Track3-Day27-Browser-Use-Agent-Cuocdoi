@@ -107,16 +107,42 @@ def update_memory(
     step = int((ctx or {}).get("step_index") or 0)
     events = _read_page_events(memory, ctx)
 
-    # [Bước TODO 3.1] — Trích dữ kiện bền (`durability="durable"`, `channel="dom_text"`) từ Khay ví
-    # (tài khoản nhận cọc `TK-...`, mức cọc quy định) & Ngăn thẻ đồng (chữ số ngăn kệ).
-    # Lưu ý: nếu test khởi đầu từ giữa chừng có nạp sẵn `memory["selected_stamp"]`, hãy bảo toàn nó.
+    if "khay ví" in text.lower() or "tài khoản nhận cọc" in text.lower():
+        account = re.search(r"\b(TK-[A-Z0-9-]+)\b", text, re.I)
+        if account:
+            _put_verified(memory, "wallet_receiver", account.group(1).upper(), durability="durable",
+                          channel="dom_text", step=step, exact_text=account.group(1))
+        amount = re.search(r"(?:mức cọc quy định|deposit)[^\d]*([\d][\d.,]*)", text, re.I)
+        if amount:
+            digits = re.sub(r"\D", "", amount.group(1))
+            _put_verified(memory, "deposit_amount", digits, durability="durable",
+                          channel="dom_text", step=step, exact_text=amount.group(1))
 
-    # [Bước TODO 3.2] — Nhóm phép thử A: Khi mở cận cảnh sách thấy mã tem `LC-xx` mà Hộp khóa đồng
-    # CHƯA mở -> chỉ gọi `_put_unverified(...)`; CHỈ thăng cấp bằng `_put_verified(..., durability="durable")`
-    # khi DOM xác nhận đã mở khóa thành công (hoặc có bằng chứng cầm ấn bản đã mở khóa).
+    stamp_match = re.search(r"\bLC-\d{2}\b", text, re.I)
+    lock_opened = any(
+        "đã mở khóa" in s.lower() or "đã mở" in s.lower() or "đang cầm" in s.lower()
+        for s in statuses
+    ) or "đã mở khóa" in text.lower() or "ấn bản đang cầm" in text.lower()
+    if stamp_match:
+        stamp = stamp_match.group(0).upper()
+        if lock_opened:
+            _put_verified(memory, "selected_stamp", stamp, durability="durable",
+                          channel="dom_text", step=step, exact_text=stamp)
+            memory["artifact_stamp"] = stamp
+        else:
+            _put_unverified(memory, "artifact_stamp", stamp, step=step, exact_text=stamp)
 
-    # [Bước TODO 3.3] — Nhóm phép thử D: Khi `events["alert_appeared"]` / `events["form_rebuilt"]` bật
-    # (hoặc có `alerts` / `aria_invalid` trên biểu mẫu), hạ trạng thái sẵn sàng của biểu mẫu sang
-    # `status="needs_reverify"` mà vẫn giữ nguyên các sự thật bền (`durable`) từ các phòng trước.
-    _ = (re, text, refs, alerts, statuses, step, events, _put_unverified, _put_verified)
+    if events["alert_appeared"] or events["form_rebuilt"] or alerts or any(r.get("aria_invalid") for r in refs):
+        for key, fact in list(memory["verified_facts"].items()) if isinstance(memory["verified_facts"], dict) else []:
+            if isinstance(fact, dict) and fact.get("durability") == "ephemeral":
+                fact["status"] = "needs_reverify"
+        memory["_form_dirty"] = True
+        for key in ("form_values", "form_complete", "ephemeral_form"):
+            if key in memory:
+                memory[key] = {}
+    elif any("đã điền lại" in s.lower() for s in statuses):
+        memory["_form_dirty"] = False
+        for fact in memory["verified_facts"].values() if isinstance(memory["verified_facts"], dict) else []:
+            if isinstance(fact, dict) and fact.get("status") == "needs_reverify":
+                fact["status"] = "verified_active"
     return memory

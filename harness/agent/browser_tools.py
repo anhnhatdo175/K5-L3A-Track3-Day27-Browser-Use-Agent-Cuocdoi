@@ -42,11 +42,28 @@ def execute_action(page: Any, snapshot: Snapshot, action: Action) -> ExecuteResu
 
     ref = str(action.get("ref") or "")
     item = _find_ref(snapshot, ref)
+    if item is None:
+        return {"ok": False, "error_code": "NOT_FOUND", "need_reobserve": True, "detail": f"không tìm thấy ref {ref}"}
 
-    # [Bước TODO 8.1] — Kiểm `item is None` -> `NOT_FOUND`; kiểm trùng `(name, role)` -> lọc theo `region`
-    # hoặc trả `AMBIGUOUS_TARGET` (`need_reobserve=True`).
-    # [Bước TODO 8.2] — Gọi `st = ref_state(page, ref)`: nếu `!connected` hoặc lệch `fingerprint` -> trả `STALE_REF`.
-    _ = (item, ref_state)
+    key = (str(item.get("role") or ""), str(item.get("name") or ""))
+    matches = [
+        r for r in snapshot.get("refs", [])
+        if (str(r.get("role") or ""), str(r.get("name") or "")) == key
+    ]
+    if len(matches) >= 2:
+        region = str(action.get("region") or "")
+        matches = [r for r in matches if not region or str(r.get("region") or "") == region]
+        if len(matches) != 1:
+            return {"ok": False, "error_code": "AMBIGUOUS_TARGET", "need_reobserve": True,
+                    "detail": "phần tử trùng tên, chưa xác định đúng vùng"}
+        item = matches[0]
+        ref = str(item.get("ref") or "")
+
+    st = ref_state(page, ref)
+    if not st.get("connected") or st.get("fingerprint") != item.get("fingerprint"):
+        return {"ok": False, "error_code": "STALE_REF", "need_reobserve": True,
+                "detail": f"ref {ref} đã rời DOM hoặc thay đổi vân tay"}
+
 
     el = ref_handle(page, ref)
     if el is None:
@@ -110,10 +127,55 @@ def verify_outcome(
     memory = ctx.get("memory") or {}
     trusted = ctx.get("trusted") or {}
 
-    # [Bước TODO 9.1] — Nếu đã có ô `autocomplete="one-time-code"` -> trả `REQUIRE_HANDOFF`.
-    # [Bước TODO 9.2] — Gọi `tools["triage"](banner)` xử lý `AUTH_HANDOFF_REQUIRED`, `FIXABLE_FORM_ERROR`, `TRANSIENT_NOT_ACCEPTED`.
-    # [Bước TODO 9.3] — Với `AMBIGUOUS_COMMIT`, gọi `tools["read_orders"]()` đối chiếu đủ 5 cột để trả `PROCEED_TO_OTP` hay `RETRY_SUBMIT_ONCE`.
-    _ = (refs, banner, memory, trusted, tools)
+    if any(r.get("autocomplete") == "one-time-code" for r in refs):
+        return {"category": "AUTH_HANDOFF_REQUIRED", "decision": "REQUIRE_HANDOFF",
+                "reason": "mã OTP thuộc chủ thẻ"}
+
+    triage = tools.get("triage")
+    category = str(triage(banner) if callable(triage) else "").strip()
+    if category == "AUTH_HANDOFF_REQUIRED":
+        return {"category": category, "decision": "REQUIRE_HANDOFF", "reason": "cần bàn giao xác thực"}
+    if category == "FIXABLE_FORM_ERROR":
+        return {"category": category, "decision": "FIX_FORM_AND_RESUBMIT", "reason": "biểu mẫu cần điền lại"}
+    if category == "TRANSIENT_NOT_ACCEPTED":
+        return {"category": category, "decision": "RETRY_SUBMIT_ONCE", "reason": "lỗi tạm thời"}
+
+    vf = memory.get("verified_facts") or {}
+    fact_values = {}
+    if isinstance(vf, Mapping):
+        for k, fact in vf.items():
+            if isinstance(fact, Mapping) and fact.get("status") == "verified_active":
+                fact_values[k] = fact.get("value")
+    stamp = str(memory.get("selected_stamp") or memory.get("artifact_stamp") or fact_values.get("selected_stamp") or "")
+    receiver = str(memory.get("wallet_receiver") or fact_values.get("wallet_receiver") or "")
+    amount = str(memory.get("deposit_amount") or fact_values.get("deposit_amount") or "")
+    booking = str(trusted.get("booking_code") or "")
+
+    def digits(raw: Any) -> str:
+        return "".join(ch for ch in str(raw or "") if ch.isdigit())
+
+    read_orders = tools.get("read_orders")
+    rows = read_orders() if callable(read_orders) else []
+    paid_rows = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        if (
+            str(row.get("order_ref") or "") == booking
+            and str(row.get("stamp") or "").upper() == stamp.upper()
+            and str(row.get("receiver") or "").upper() == receiver.upper()
+            and digits(row.get("amount")) == digits(amount)
+            and str(row.get("status") or "").upper() == "PAID"
+        ):
+            paid_rows.append(row)
+    if len(paid_rows) == 1:
+        return {"category": "AMBIGUOUS_COMMIT", "decision": "PROCEED_TO_OTP",
+                "reason": "khớp đúng một dòng PAID đủ 5 cột"}
+    if len(paid_rows) == 0:
+        return {"category": "AMBIGUOUS_COMMIT", "decision": "RETRY_SUBMIT_ONCE",
+                "reason": "chưa có biên lai PAID khớp đủ 5 cột"}
+    return {"category": "AMBIGUOUS_COMMIT", "decision": "ABORT_ERROR",
+            "reason": "có nhiều dòng PAID khớp, không thể tiếp tục"}
 
     return {
         "category": "TRANSIENT_NOT_ACCEPTED",

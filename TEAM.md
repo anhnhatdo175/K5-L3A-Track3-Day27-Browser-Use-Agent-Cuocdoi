@@ -7,6 +7,6 @@
 
 | Họ tên | Email @vinuni.edu.vn | Mã học viên |
 |---|---|---|
-| Thành viên 1 | | |
+| Đỗ Nhật Anh | 26ai.anhdn6@vinuni.edu.vn | 2A202603701 |
 | Thành viên 2 | | |
 | Thành viên 3 | | |

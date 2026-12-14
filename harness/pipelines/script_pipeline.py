@@ -32,9 +32,66 @@ def run_script_pipeline(page: Any, credentials: Mapping[str, Any]) -> dict[str, 
 
     required_selectors = ("#member-id", "#member-password", "#booking-ref", "#btn-checkin-submit")
 
-    # [Bước TODO 1.1]: Kiểm tra tính duy nhất & trạng thái hiển thị của từng selector trước khi thao tác;
-    # có thể bổ sung nhánh dò theo nhãn `<label>` an toàn nếu đội chọn mở rộng script $0.
-    if any(page.locator(sel).count() != 1 for sel in required_selectors):
+    locators = {selector: page.locator(selector) for selector in required_selectors}
+    if any(locator.count() != 1 or not locator.is_visible() for locator in locators.values()):
+        label_fields = (
+            ("member_id", ("Mã thành viên", "Mã hội viên", "Member ID")),
+            ("password", ("Mật khẩu", "Mã thẻ", "Password")),
+            ("booking_code", ("Mã phiếu", "Mã đặt chỗ", "Booking")),
+        )
+        try:
+            for key, labels in label_fields:
+                field = next(
+                    (page.get_by_label(label, exact=True) for label in labels if page.get_by_label(label, exact=True).count() == 1),
+                    None,
+                )
+                if field is None:
+                    return {
+                        "ok": False,
+                        "passed": False,
+                        "error_code": "NOT_FOUND",
+                        "fallback_to_agent": True,
+                        "detail": "Nhãn biểu mẫu thay đổi → chuyển sang vòng lặp Agent.",
+                    }
+            submit = page.get_by_role("button", name="Kiểm tra thẻ", exact=True)
+            if submit.count() != 1:
+                submit = page.get_by_role("button", name="Xác nhận", exact=True)
+            if submit.count() != 1:
+                return {
+                    "ok": False,
+                    "passed": False,
+                    "error_code": "NOT_FOUND",
+                    "fallback_to_agent": True,
+                    "detail": "Không phân giải duy nhất nút gửi → chuyển sang Agent.",
+                }
+
+            page.get_by_label("Mã thành viên", exact=True).fill(str(credentials["member_id"]))
+            password_label = next((x for x in ("Mật khẩu", "Mã thẻ", "Password") if page.get_by_label(x, exact=True).count() == 1), "")
+            if not password_label:
+                raise RuntimeError("không tìm thấy ô mật khẩu theo nhãn")
+            page.get_by_label(password_label, exact=True).fill(str(credentials["password"]))
+            booking_label = next((x for x in ("Mã phiếu", "Mã đặt chỗ", "Booking") if page.get_by_label(x, exact=True).count() == 1), "")
+            if not booking_label:
+                raise RuntimeError("không tìm thấy ô mã phiếu theo nhãn")
+            page.get_by_label(booking_label, exact=True).fill(str(credentials["booking_code"]))
+            submit.click(timeout=2000)
+            return {
+                "ok": True,
+                "passed": True,
+                "error_code": "OK",
+                "fallback_to_agent": True,
+                "detail": "Đã gửi biểu mẫu Tiền Sảnh theo nhãn WAI-ARIA.",
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "passed": False,
+                "error_code": "NOT_FOUND",
+                "fallback_to_agent": True,
+                "detail": f"Biểu mẫu thay đổi hoặc thao tác thất bại: {type(exc).__name__}",
+            }
+
+    if any(locators[selector].count() != 1 for selector in required_selectors):
         return {
             "ok": False,
             "passed": False,

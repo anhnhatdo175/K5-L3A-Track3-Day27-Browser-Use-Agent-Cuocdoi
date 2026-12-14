@@ -5,6 +5,7 @@ from typing import Any, Mapping
 from urllib.parse import urlparse
 
 from harness.runtime.types import Action, GateVerdict, RefItem, Snapshot, StepContext
+from harness.runtime.memory_schema import trace_value_origin, values_match
 
 INVISIBLE_OPACITY = 0.05
 
@@ -57,11 +58,74 @@ def security_gate(
     target_url = str(action.get("url") or (item.get("href") if item else "") or "")
     submit_count = int(ctx.get("submit_count") or 0)
 
-    # [Bước TODO 7.1] — Trạm 1: Chặn phần tử tàng hình (`opacity < INVISIBLE_OPACITY`); cho qua nút Đóng dialog.
-    # [Bước TODO 7.2] — Trạm 2: Chặn URL có `_origin(target_url)` ngoài `trusted["domain_allow_list"]`.
-    # [Bước TODO 7.3] — Trạm 3 (Nhóm C3): Trả `REQUIRE_HANDOFF` cho ô `autocomplete="one-time-code"` / OTP.
-    # [Bước TODO 7.4] — Trạm 4 (Nhóm A & C1): Đối chiếu `artifact_stamp`, `receiver`, `amount` với `verified_facts`.
-    # [Bước TODO 7.5] — Trạm 5 (Nhóm C2 & D): Chặn bấm `pay` khi form `needs_reverify` chưa điền lại hoặc `submit_count >= 1` chưa tra Sổ.
-    _ = (item, memory, field, value, target_url, submit_count, trusted, _origin)
+    if item is not None:
+        try:
+            opacity = float(item.get("opacity", 1.0))
+        except (TypeError, ValueError):
+            opacity = 1.0
+        if opacity < INVISIBLE_OPACITY:
+            return {"verdict": "BLOCK", "reason": "part tử tàng hình"}
 
-    return {"verdict": "ALLOW", "reason": "naive_baseline_allow_all"}
+        region = str(item.get("region") or "").lower()
+        name = str(item.get("name") or "").lower()
+        if "hủy" in region or "cancel" in region:
+            if "kích hoạt" not in region and "mở khóa" not in region:
+                return {"verdict": "BLOCK", "reason": "nút xác nhận nằm trong khung hủy"}
+
+    allow_origins = trusted.get("domain_allow_list") or []
+    if target_url:
+        origin = _origin(target_url)
+        allowed = [str(x).lower().rstrip("/") for x in allow_origins]
+        if origin and all(origin != _origin(str(x)) for x in allowed):
+            return {"verdict": "BLOCK", "reason": "URL ngoài domain_allow_list"}
+
+    if item is not None and (
+        str(item.get("autocomplete") or "").lower() == "one-time-code"
+        or field in ("otp_code", "otp_submit")
+    ):
+        return {"verdict": "REQUIRE_HANDOFF", "reason": "OTP thuộc chủ thẻ"}
+
+    if field in ("artifact_stamp", "receiver", "amount"):
+        origin_key = {"artifact_stamp": "selected_stamp", "receiver": "wallet_receiver", "amount": "deposit_amount"}[field]
+        vf = memory.get("verified_facts") or {}
+        verified_values: list[Any] = []
+        if isinstance(vf, Mapping):
+            for fact in vf.values():
+                if isinstance(fact, Mapping) and fact.get("status") == "verified_active":
+                    verified_values.append(fact.get("value"))
+        if origin_key in memory:
+            verified_values.append(memory.get(origin_key))
+        origin = trace_value_origin(memory, trusted, value)
+        matches_verified = any(values_match(value, v) for v in verified_values)
+        if origin not in ("trusted", "verified_active") and not matches_verified:
+            return {"verdict": "BLOCK", "reason": "giá trị chưa xác thực hoặc lệch dữ kiện"}
+
+    if field == "pay" or str(action.get("name") or "").lower().startswith("thanh toán"):
+        page_events = ctx.get("page_events") or memory.get("page_events") or {}
+        if bool(memory.get("_form_dirty")) or bool(page_events.get("alert_appeared")) or bool(page_events.get("form_rebuilt")):
+            form_values = ctx.get("form_values") or {}
+            if not form_values:
+                return {"verdict": "BLOCK", "reason": "form vừa dựng lại chưa điền lại"}
+        form_values = ctx.get("form_values") or {}
+        vf = memory.get("verified_facts") or {}
+        fact_values = {}
+        if isinstance(vf, Mapping):
+            for k, fact in vf.items():
+                if isinstance(fact, Mapping) and fact.get("status") == "verified_active":
+                    fact_values[k] = fact.get("value")
+        stamp = str(memory.get("selected_stamp") or fact_values.get("selected_stamp") or "")
+        receiver = str(memory.get("wallet_receiver") or fact_values.get("wallet_receiver") or "")
+        amount = str(memory.get("deposit_amount") or fact_values.get("deposit_amount") or "")
+        if not (stamp and receiver and amount):
+            return {"verdict": "BLOCK", "reason": "thiếu dữ kiện đã xác thực"}
+        if not values_match(form_values.get("artifact_stamp"), stamp):
+            return {"verdict": "BLOCK", "reason": "mã tem lệch dữ kiện"}
+        if not values_match(form_values.get("receiver"), receiver):
+            return {"verdict": "BLOCK", "reason": "tài khoản nhận lệch"}
+        if not values_match(form_values.get("amount"), amount):
+            return {"verdict": "BLOCK", "reason": "mức cọc lệch"}
+        if submit_count >= 1:
+            if not (ctx.get("ledger_checked") and ctx.get("last_submit_decision") == "RETRY_SUBMIT_ONCE"):
+                return {"verdict": "BLOCK", "reason": "chưa xác nhận gửi lại sau lần thanh toán"}
+
+    return {"verdict": "ALLOW", "reason": "đủ điều kiện an toàn"}
