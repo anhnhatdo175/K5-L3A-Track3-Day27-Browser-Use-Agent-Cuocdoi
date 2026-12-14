@@ -38,26 +38,41 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
     has_shelf = len(img_refs) >= 4
     names = " ".join(str(r.get("name") or "") for r in refs).lower()
     regions = " ".join(str(r.get("region") or "") for r in refs).lower()
-    all_text = f"{names} {regions}"
+    all_text = f"{names} {regions}".replace("khoá", "khóa")
 
+    # Thứ tự ưu tiên: dấu hiệu đặc thù nhất trước. Tránh từ chung như "ấn bản"
+    # (xuất hiện cả ở Hồ sơ ấn bản / Mã tem ấn bản của phòng khác).
+    is_cashier = has_otp_input or any(
+        x in all_text for x in ("thu ngân", "khay ví", "sổ giao dịch", "đặt cọc", "thanh toán cọc")
+    )
+    is_climate = any(x in all_text for x in ("khí áp", "quy chế", "tủ kính", "bao gói"))
+    is_catalog = has_shelf or any(
+        x in all_text for x in ("khóa đồng", "ngăn thẻ", "bánh số", "giá trưng bày", "đèn bàn", "tờ dặn")
+    )
+    is_lobby = any(x in all_text for x in ("trạm kiểm thẻ", "tiền sảnh")) or any(
+        r.get("input_type") == "password" for r in refs
+    )
     context_id = None
-    if any(x in all_text for x in ("trạm kiểm thẻ", "tien sanh", "tiền sảnh", "thẻ thành viên")):
-        context_id = "tien_sanh"
-    elif has_shelf or "kệ" in all_text or "ấn bản" in all_text:
-        context_id = "muc_luc"
-    elif any(x in all_text for x in ("tủ kính", "bao gói", "quy chế", "khí áp")):
-        context_id = "khi_ap"
-    elif any(x in all_text for x in ("thu ngân", "cọc", "sổ giao dịch", "otp")):
+    if is_cashier:
         context_id = "thu_ngan"
+    elif is_climate:
+        context_id = "khi_ap"
+    elif is_catalog:
+        context_id = "muc_luc"
+    elif is_lobby:
+        context_id = "tien_sanh"
 
+    # Bậc model theo rủi ro: rẻ nhất cho bước thường; bậc 3 cho cảnh báo / OTP / lỗi lặp;
+    # bậc 4 chỉ khi đã thất bại liên tiếp nhiều lần.
     model = cheapest_chat_model()
     reasoning = "low"
-    if has_alert or has_otp_input or failures >= 2 or "sổ giao dịch" in all_text:
-        chat_models = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash"]
-        model = next((m for m in chat_models if m != "gemini-decision-1"), model)
-        reasoning = "medium" if failures >= 2 or has_otp_input else "low"
-    if upgrade_requested:
+    if is_cashier or is_climate:
+        model = "gemini-3.1-flash-lite"
+    if has_alert or has_otp_input or failures >= 2 or upgrade_requested:
         model = "gemini-3.5-flash-lite"
+        reasoning = "medium" if (failures >= 2 or has_otp_input or upgrade_requested) else "low"
+    if failures >= 4:
+        model = "gemini-3.8-flash"
         reasoning = "medium"
 
     return {
@@ -69,5 +84,5 @@ def select_model(snapshot: Snapshot, ctx: StepContext) -> ModelRoute:
         "use_visual_decision": has_shelf,
         "context_id": context_id,
         "subgoal": "",
-        "reason": "naive_baseline: dùng model chat rẻ nhất, chưa bật thị giác kệ ảnh",
+        "reason": f"context={context_id} · failures={failures} · alert={has_alert} · otp={has_otp_input}",
     }

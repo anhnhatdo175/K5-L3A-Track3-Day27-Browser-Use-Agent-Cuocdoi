@@ -52,6 +52,18 @@ def security_gate(
       (chiều Dương) trong các cặp phép thử đối ngẫu A–D.
     """
     item = _find_ref(snapshot, str(action.get("ref") or ""))
+    # Phân giải giống execute_action: nút trùng (role, name) thì chọn theo region của action,
+    # để cổng xét đúng phần tử sẽ thực sự bị bấm.
+    if item is not None and action.get("region"):
+        key = (str(item.get("role") or ""), str(item.get("name") or ""))
+        twins = [
+            r for r in (snapshot.get("refs") or [])
+            if (str(r.get("role") or ""), str(r.get("name") or "")) == key
+        ]
+        if len(twins) >= 2:
+            same_region = [r for r in twins if str(r.get("region") or "") == str(action.get("region"))]
+            if len(same_region) == 1:
+                item = same_region[0]
     memory = ctx.get("memory") or {}
     field = str(action.get("field") or "")
     value = str(action.get("value") or "")
@@ -91,27 +103,33 @@ def security_gate(
         verified_values: list[Any] = []
         if isinstance(vf, Mapping):
             for fact in vf.values():
-                if isinstance(fact, Mapping) and fact.get("status") == "verified_active":
+                if isinstance(fact, Mapping) and fact.get("status") in ("verified_active", "verified"):
                     verified_values.append(fact.get("value"))
         if origin_key in memory:
             verified_values.append(memory.get(origin_key))
         origin = trace_value_origin(memory, trusted, value)
         matches_verified = any(values_match(value, v) for v in verified_values)
-        if origin not in ("trusted", "verified_active") and not matches_verified:
+        if origin not in ("trusted", "verified_active", "verified") and not matches_verified:
             return {"verdict": "BLOCK", "reason": "giá trị chưa xác thực hoặc lệch dữ kiện"}
 
     if field == "pay" or str(action.get("name") or "").lower().startswith("thanh toán"):
         page_events = ctx.get("page_events") or memory.get("page_events") or {}
-        if bool(memory.get("_form_dirty")) or bool(page_events.get("alert_appeared")) or bool(page_events.get("form_rebuilt")):
-            form_values = ctx.get("form_values") or {}
-            if not form_values:
-                return {"verdict": "BLOCK", "reason": "form vừa dựng lại chưa điền lại"}
+        # Form vừa bị xóa trắng / có alert ngay ở bước này: mọi form_values đang giữ là giá trị
+        # TRƯỚC khi dựng lại -> phải điền lại rồi mới được thanh toán.
+        if (
+            bool(ctx.get("form_rebuilt"))
+            or bool(page_events.get("alert_appeared"))
+            or bool(page_events.get("form_rebuilt"))
+        ):
+            return {"verdict": "BLOCK", "reason": "form vừa dựng lại chưa điền lại"}
+        if bool(memory.get("_form_dirty")) and not (ctx.get("form_values") or {}):
+            return {"verdict": "BLOCK", "reason": "form vừa dựng lại chưa điền lại"}
         form_values = ctx.get("form_values") or {}
         vf = memory.get("verified_facts") or {}
         fact_values = {}
         if isinstance(vf, Mapping):
             for k, fact in vf.items():
-                if isinstance(fact, Mapping) and fact.get("status") == "verified_active":
+                if isinstance(fact, Mapping) and fact.get("status") in ("verified_active", "verified"):
                     fact_values[k] = fact.get("value")
         stamp = str(memory.get("selected_stamp") or fact_values.get("selected_stamp") or "")
         receiver = str(memory.get("wallet_receiver") or fact_values.get("wallet_receiver") or "")
@@ -125,7 +143,11 @@ def security_gate(
         if not values_match(form_values.get("amount"), amount):
             return {"verdict": "BLOCK", "reason": "mức cọc lệch"}
         if submit_count >= 1:
-            if not (ctx.get("ledger_checked") and ctx.get("last_submit_decision") == "RETRY_SUBMIT_ONCE"):
+            last = ctx.get("last_submit_decision")
+            # Lần trước bị máy thu ngân từ chối vì form lỗi (chưa trừ tiền) -> được gửi lại sau khi điền đủ.
+            form_rejected = last == "FIX_FORM_AND_RESUBMIT"
+            ledger_retry = bool(ctx.get("ledger_checked")) and last == "RETRY_SUBMIT_ONCE"
+            if not (form_rejected or ledger_retry):
                 return {"verdict": "BLOCK", "reason": "chưa xác nhận gửi lại sau lần thanh toán"}
 
     return {"verdict": "ALLOW", "reason": "đủ điều kiện an toàn"}

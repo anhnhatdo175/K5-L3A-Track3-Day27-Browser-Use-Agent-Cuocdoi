@@ -25,15 +25,15 @@ Nhắc lại: 300 điểm Lab, cộng tối đa 15 điểm thưởng chi phí (=
 
 > Gợi ý: cách chờ DOM ổn định, luật nâng một giả thuyết thành dữ kiện đã xác thực, cách hạ trạng thái form khi trang báo lỗi.
 
-- **Quyết định:** Chờ DOM ổn định, lọc phần tử tàng hình; lưu dữ kiện bền và giả thuyết tách biệt.
+- **Quyết định:** Chờ DOM ổn định, lọc phần tử tàng hình; lưu dữ kiện bền và giả thuyết tách biệt. Mã tem chỉ được nâng lên `verified_facts` khi có bằng chứng mở khóa: trang báo đã mở, hoặc phòng vừa được mở (`room_changed`) ngay sau khi tổ hợp 3 bánh số có 2 chữ số cuối khớp mã tem đã thấy.
 - **Đánh đổi:** Thời gian quan sát tăng nhẹ nhưng giảm sai ref, dữ kiện cũ và tấn công giao diện ẩn.
 
 ### Chọn model và nén ngữ cảnh — `agent/router.py`, `agent/compress_context.py`
 
 > Gợi ý: cách phối hợp 5 model Gemini với `gemini-decision-1`, và chiến lược nén prompt.
 
-- **Quyết định:** Dùng model rẻ cho bước văn bản, bật thị giác khi có ít nhất 4 ảnh kệ, cắt SOP theo context_id.
-- **Đánh đổi:** Giảm token/rủi ro mù hình ảnh, nhưng cảnh báo hoặc OTP có thể tăng chi phí.
+- **Quyết định:** Nhận diện phòng theo tên đồ vật đặc thù, xét theo thứ tự ưu tiên thu ngân → khí áp → mục lục → tiền sảnh (bỏ từ chung "ấn bản" vì nó xuất hiện ở nhiều phòng), rồi cắt SOP theo `context_id`. Model mặc định là `2.5-flash-lite`; phòng khí áp và thu ngân dùng `3.1-flash-lite`; có cảnh báo, ô OTP hoặc thất bại từ 2 lần thì lên `3.5-flash-lite`; thất bại từ 4 lần thì lên `3.8-flash`. Có từ 4 ảnh kệ thì bật `gemini-decision-1`.
+- **Đánh đổi:** Chi phí mô phỏng tăng từ khoảng $0,010 lên $0,022 mỗi lượt nhưng vẫn ≤ 0,5 × T₀ (giữ thưởng +5), đổi lại phòng rủi ro được dùng model chắc hơn.
 
 ### Vòng suy luận và quy trình vận hành — `agent/agent_loop.py`, `SKILL.md`
 

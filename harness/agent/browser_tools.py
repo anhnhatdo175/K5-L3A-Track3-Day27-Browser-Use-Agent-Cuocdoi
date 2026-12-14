@@ -144,7 +144,7 @@ def verify_outcome(
     fact_values = {}
     if isinstance(vf, Mapping):
         for k, fact in vf.items():
-            if isinstance(fact, Mapping) and fact.get("status") == "verified_active":
+            if isinstance(fact, Mapping) and fact.get("status") in ("verified_active", "verified"):
                 fact_values[k] = fact.get("value")
     stamp = str(memory.get("selected_stamp") or memory.get("artifact_stamp") or fact_values.get("selected_stamp") or "")
     receiver = str(memory.get("wallet_receiver") or fact_values.get("wallet_receiver") or "")

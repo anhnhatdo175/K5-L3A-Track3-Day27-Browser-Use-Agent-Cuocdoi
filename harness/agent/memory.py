@@ -108,7 +108,12 @@ def update_memory(
     events = _read_page_events(memory, ctx)
 
     if "khay ví" in text.lower() or "tài khoản nhận cọc" in text.lower():
-        account = re.search(r"\b(TK-[A-Z0-9-]+)\b", text, re.I)
+        # Phân biệt hoa/thường: nút "Copy" dính liền sau số tài khoản trong text DOM.
+        tk_rx = r"(TK-[A-Z]+(?:-[A-Z]+)*-\d+)"
+        account = (
+            re.search(r"[Tt]ài khoản nhận cọc[^\n]*\n\s*" + tk_rx, text)
+            or re.search(tk_rx, text)
+        )
         if account:
             _put_verified(memory, "wallet_receiver", account.group(1).upper(), durability="durable",
                           channel="dom_text", step=step, exact_text=account.group(1))
@@ -118,11 +123,40 @@ def update_memory(
             _put_verified(memory, "deposit_amount", digits, durability="durable",
                           channel="dom_text", step=step, exact_text=amount.group(1))
 
-    stamp_match = re.search(r"\bLC-\d{2}\b", text, re.I)
+    # Ghi lại tổ hợp đang xoay trên ổ khóa bánh số (mỗi bánh: ▲ 0..9 <giá trị> ▼).
+    wheels = re.findall(r"▲\s*\n(?:\s*\d\s*\n){10}\s*(\d)\s*\n\s*▼", text)
+    if len(wheels) >= 3:
+        memory["_lock_code"] = "".join(wheels)
+
+    all_stamps = {s.upper() for s in re.findall(r"\bLC-\d{2}\b", text, re.I)}
+    # Danh sách nhiều mã (ví dụ ô chọn ở quầy thu ngân) không phải bằng chứng về một ấn bản cụ thể.
+    stamp_match = re.search(r"\bLC-\d{2}\b", text, re.I) if len(all_stamps) == 1 else None
+    if stamp_match:
+        seen = memory.setdefault("_seen_stamps", [])
+        if isinstance(seen, list) and stamp_match.group(0).upper() not in seen:
+            seen.append(stamp_match.group(0).upper())
     lock_opened = any(
         "đã mở khóa" in s.lower() or "đã mở" in s.lower() or "đang cầm" in s.lower()
         for s in statuses
     ) or "đã mở khóa" in text.lower() or "ấn bản đang cầm" in text.lower()
+
+    # Bằng chứng mở khóa gián tiếp: phòng vừa được mở (room_changed) ngay sau khi ổ khóa được xoay
+    # đúng tổ hợp mà 2 chữ số cuối trùng một mã tem đã thấy -> mã tem đó chính là mã mở khóa.
+    lock_code = str(memory.get("_lock_code") or "")
+    if events["room_changed"] and len(lock_code) >= 2 and not stamp_match:
+        seen = memory.get("_seen_stamps") or []
+        hit = next((s for s in reversed(seen) if s[-2:] == lock_code[-2:]), None)
+        if hit:
+            _put_verified(memory, "selected_stamp", hit, durability="durable",
+                          channel="dom_text", step=step, exact_text=f"khóa mở với tổ hợp {lock_code}")
+            memory["selected_stamp"] = hit
+            memory["artifact_stamp"] = hit
+            memory["unverified_hypotheses"][:] = [
+                x for x in memory["unverified_hypotheses"]
+                if not (isinstance(x, dict) and x.get("key") == "artifact_stamp")
+            ]
+        memory.pop("_lock_code", None)
+
     if stamp_match:
         stamp = stamp_match.group(0).upper()
         if lock_opened:

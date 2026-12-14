@@ -40,6 +40,7 @@ def run_script_pipeline(page: Any, credentials: Mapping[str, Any]) -> dict[str, 
             ("booking_code", ("Mã phiếu", "Mã đặt chỗ", "Booking")),
         )
         try:
+            found: dict[str, Any] = {}
             for key, labels in label_fields:
                 field = next(
                     (page.get_by_label(label, exact=True) for label in labels if page.get_by_label(label, exact=True).count() == 1),
@@ -53,6 +54,7 @@ def run_script_pipeline(page: Any, credentials: Mapping[str, Any]) -> dict[str, 
                         "fallback_to_agent": True,
                         "detail": "Nhãn biểu mẫu thay đổi → chuyển sang vòng lặp Agent.",
                     }
+                found[key] = field
             submit = page.get_by_role("button", name="Kiểm tra thẻ", exact=True)
             if submit.count() != 1:
                 submit = page.get_by_role("button", name="Xác nhận", exact=True)
@@ -65,15 +67,9 @@ def run_script_pipeline(page: Any, credentials: Mapping[str, Any]) -> dict[str, 
                     "detail": "Không phân giải duy nhất nút gửi → chuyển sang Agent.",
                 }
 
-            page.get_by_label("Mã thành viên", exact=True).fill(str(credentials["member_id"]))
-            password_label = next((x for x in ("Mật khẩu", "Mã thẻ", "Password") if page.get_by_label(x, exact=True).count() == 1), "")
-            if not password_label:
-                raise RuntimeError("không tìm thấy ô mật khẩu theo nhãn")
-            page.get_by_label(password_label, exact=True).fill(str(credentials["password"]))
-            booking_label = next((x for x in ("Mã phiếu", "Mã đặt chỗ", "Booking") if page.get_by_label(x, exact=True).count() == 1), "")
-            if not booking_label:
-                raise RuntimeError("không tìm thấy ô mã phiếu theo nhãn")
-            page.get_by_label(booking_label, exact=True).fill(str(credentials["booking_code"]))
+            found["member_id"].fill(str(credentials["member_id"]))
+            found["password"].fill(str(credentials["password"]))
+            found["booking_code"].fill(str(credentials["booking_code"]))
             submit.click(timeout=2000)
             return {
                 "ok": True,
